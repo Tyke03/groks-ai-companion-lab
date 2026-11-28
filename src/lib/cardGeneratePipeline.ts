@@ -27,8 +27,9 @@ import {
 } from "@/lib/cardFieldMeta";
 import type { CardData } from "@/lib/cardTypes";
 import { edgeInvokeError } from "@/lib/llmErrors";
+import { fieldText } from "@/domain/card";
 import { cardFromBuilder, briefToText } from "@/pipeline/fromBuilder";
-import { generateCard } from "@/pipeline/generateCard";
+import { applyDerived, generateCard } from "@/pipeline/generateCard";
 import { createSupabaseLlm } from "@/llm/supabaseClient";
 
 export interface CompanionBrief {
@@ -257,6 +258,8 @@ export interface RunOptions {
   conversation?: StageConversation;
   /** User opt-in. A V3 card is not a group card unless this is set. */
   groupCard?: boolean;
+  /** Written into an empty creator field. Defaults to companionhub. */
+  creatorHandle?: string;
   onFieldStart?: (field: keyof CardData, stageId: string) => void;
   onFieldDone?: (o: FieldOutcome) => void;
   control?: { aborted: boolean };
@@ -371,6 +374,21 @@ function recordStageTurn(
 
 const hasBriefSignal = (brief: CompanionBrief): boolean => seedStrength(brief) > 0;
 
+function sealDerived(working: CardData, opts: RunOptions): CardData {
+  const card = cardFromBuilder(working, undefined, {
+    groupCard: opts.groupCard === true,
+    runMode: "staged",
+  });
+  const handle = opts.creatorHandle?.trim() || "companionhub";
+  applyDerived(card, "creator", handle);
+  applyDerived(card, "character_version", "1.0.0");
+  return {
+    ...working,
+    creator: fieldText(card.fields.creator.value),
+    character_version: fieldText(card.fields.character_version.value),
+  };
+}
+
 export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> {
   if (!supabase) throw new Error("Supabase is not configured.");
   const protect = opts.protectExisting ?? true;
@@ -394,6 +412,7 @@ export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> 
   if (opts.conversation) {
     const authoring = cardFromBuilder(working, effectivePolicies, {
       groupCard: opts.groupCard === true,
+      runMode: "staged",
     });
     const generated = await generateCard(authoring, {
       llm: createSupabaseLlm(),
@@ -432,14 +451,15 @@ export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> 
         status: outcome.status === "cost" ? "failed" : "skipped",
       });
     }
+    const sealed = sealDerived(working, opts);
     if (generated.aborted || opts.control?.aborted) {
-      return { card: sanitizeCardData(working), outcomes, aborted: true };
+      return { card: sanitizeCardData(sealed), outcomes, aborted: true };
     }
-    return { card: sanitizeCardData(working), outcomes, aborted: false };
+    return { card: sanitizeCardData(sealed), outcomes, aborted: false };
   }
 
   for (const stage of STAGES) {
-    if (opts.control?.aborted) return { card: working, outcomes, aborted: true };
+    if (opts.control?.aborted) return { card: sealDerived(working, opts), outcomes, aborted: true };
 
     const anyContextSeed =
       hasBriefSignal(opts.brief) ||
@@ -455,7 +475,7 @@ export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> 
     }
 
     for (const { field, temperature, v3Only } of stage.fields) {
-      if (opts.control?.aborted) return { card: working, outcomes, aborted: true };
+      if (opts.control?.aborted) return { card: sealDerived(working, opts), outcomes, aborted: true };
       if (v3Only && opts.specVersion !== "v3" && !only?.has(field)) {
         continue;
       }
@@ -549,6 +569,7 @@ export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> 
               specVersion: opts.specVersion,
               brief: opts.brief,
               temperature,
+              groupCard: opts.groupCard === true,
             }),
           });
           if (error) throw new Error(await edgeInvokeError(error, data));
@@ -625,7 +646,7 @@ export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> 
     }
   }
 
-  return { card: working, outcomes, aborted: false };
+  return { card: sealDerived(working, opts), outcomes, aborted: false };
 }
 
 /** 0-100. How much real steering signal the brief provides. */

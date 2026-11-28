@@ -3,15 +3,16 @@ import { resolve } from "node:path";
 import { describe, expect, it, beforeEach } from "vitest";
 import { buildContext } from "../context/assembler";
 import { TOKEN_BUDGETS } from "../config/budgets";
+import { MODE_BUDGETS } from "../config/modes";
 import { budgetPasses, countTokens, textOfTokenLength } from "../context/budgets";
 import { evaluatorBudgets } from "../eval/evaluateCard";
 import { parseItems, serializeItems } from "../context/format";
 import { createEmptyCard, writeField } from "../domain/create";
-import { FIELD_NAMES, fieldText, isEmptyValue, type FieldName, type PlanRecord } from "../domain/card";
+import { EMPTY_FACTS, FIELD_NAMES, fieldText, isEmptyValue, type FieldName, type PlanRecord } from "../domain/card";
 import { assertRegistryCoversAll, FIELD_REGISTRY, STAGE_ORDER } from "../domain/fields";
 import { buildRequest, withMeasuredCost } from "../llm/client";
 import { createMockLlm } from "../llm/mock";
-import type { LlmRequest } from "../llm/types";
+import type { LlmClient, LlmRequest, LlmResponse } from "../llm/types";
 import { convertCharacter, sniff } from "./convertCharacter";
 import { dryRun, targetIsExcluded } from "./dryRun";
 import { exportCard } from "./export";
@@ -36,6 +37,13 @@ function planJson(extra: Partial<PlanRecord> = {}): string {
     voice_rules: ["short sentences", "no comfort offered", "name the object in hand"],
     contradictions: [],
     directives: [],
+    facts: {
+      relationship_status: "acquaintances, no prior bond",
+      who_cheated: "nobody",
+      who_is_present: "the character and one visitor",
+      who_works_where: "on duty at the scene",
+      stakes: "the meeting can still go wrong",
+    },
     ...extra,
   });
 }
@@ -59,6 +67,7 @@ function envFor(llm: ReturnType<typeof createMockLlm>) {
     beats: { inciting: "", opening: "" },
     voice_rules: [] as string[],
     contradictions: [] as PlanRecord["contradictions"],
+    facts: { ...EMPTY_FACTS },
     cost: new CostGuard(),
     escalations: escalationBudget(),
     systemCacheHit: false,
@@ -284,7 +293,7 @@ describe("ccv3 authoring pipeline", () => {
     expect(countTokens(over) / budget).toBeGreaterThan(1);
     expect(budgetPasses(countTokens(over), budget)).toBe(false);
 
-    const card = createEmptyCard();
+    const card = createEmptyCard({ runMode: "staged" });
     const calls: string[] = [];
     const llm = createMockLlm({
       description: (req) => {
@@ -356,7 +365,15 @@ describe("ccv3 authoring pipeline", () => {
     expect(printed.description).toContain("TARGET: description");
     expect(printed.description).toContain("MUST COVER:");
     expect(printed.description).toContain("MUST NOT:");
-    expect(printed.description).toContain("LENGTH:");
+    expect(printed.description).toContain("LENGTH: 300-360 words, hard cap 2200 characters.");
+    expect(printed.description).not.toContain("900-1100");
+    expect(printed.personality).toContain("performing a tell; name and explain only");
+    expect(printed.personality).not.toContain("explaining a tell; perform it and move on");
+    expect(printed.description).toContain("explaining a tell; perform it and move on");
+    expect(printed.system_prompt).toContain("listing the full inventory; at most one tell per rule");
+    expect(printed.post_history_instructions).toContain("naming any tell");
+    expect(printed.creator_notes).toContain("facts.relationship_status");
+    expect(printed.nickname).toContain("ambiguous to TTS");
     expect(printed.description).toContain("POV:");
     expect(printed.description).toContain("BUDGET:");
     expect(printed.description).toContain("body, wardrobe, habitual mannerisms, history, current life circumstances");
@@ -532,7 +549,7 @@ describe("ccv3 authoring pipeline", () => {
   });
 
   it("greeting budget is per item and array repair keeps paragraphs", async () => {
-    const card = createEmptyCard();
+    const card = createEmptyCard({ runMode: "staged" });
     const item = textOfTokenLength(200);
     writeField(card, "alternate_greetings", [item, item, item], { locked: false, useAsContext: true, origin: "generated" });
     const gate = validateWrittenField(card, "alternate_greetings", countTokens(fieldText(card.fields.alternate_greetings.value)));
@@ -584,7 +601,7 @@ describe("ccv3 authoring pipeline", () => {
   it("still over budget after regenerate is truncated instead of blocked", async () => {
     const budget = FIELD_REGISTRY.description.budgetTokens;
     const over = textOfTokenLength(Math.ceil(budget * 1.01));
-    const card = createEmptyCard();
+    const card = createEmptyCard({ runMode: "staged" });
     const llm = createMockLlm({
       description: () => over,
       repair: JSON.stringify({ field: "description", patchedText: over, changed: false }),
@@ -764,12 +781,126 @@ describe("ccv3 authoring pipeline", () => {
     const card = createEmptyCard();
     writeField(card, "name", "Relay", { locked: true, useAsContext: true, origin: "manual" });
     const llm = createMockLlm({
-      description: "Relay stands beside the hatch.",
-      repair: JSON.stringify({ field: "description", patchedText: "Relay stands beside the hatch.", changed: false }),
+      description: "You stand beside the hatch.",
+      repair: JSON.stringify({ field: "description", patchedText: "You stand beside the hatch.", changed: false }),
     });
     const result = await generateField(card, "description", envFor(llm));
     expect(result.status).toBe("blocked");
-    expect(fieldText(card.fields.description.value)).toContain("stands beside the hatch");
+    expect(fieldText(card.fields.description.value)).toContain("beside the hatch");
+  });
+
+  it("replaces a literal name with {{char}} except on a {{user}} line", async () => {
+    const card = createEmptyCard();
+    writeField(card, "name", "Vesper", { locked: true, useAsContext: true, origin: "manual" });
+    const llm = createMockLlm({
+      description: "Vesper keeps the hatch key.\n{{user}}: Vesper lied.",
+    });
+    await generateField(card, "description", envFor(llm));
+    const text = fieldText(card.fields.description.value);
+    expect(text).toContain("{{char}} keeps the hatch key.");
+    expect(text).toContain("{{user}}: Vesper lied.");
+    expect(text.split("\n")[0]).not.toContain("Vesper");
+  });
+
+  it("strips a leading {{original}} on write and prepends it once on export", async () => {
+    const card = createEmptyCard();
+    writeField(card, "name", "Mara Voss", { locked: true, useAsContext: true, origin: "manual" });
+    writeField(card, "description", "A wool coat and a scar through one brow.", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "personality", "Wary, patient, and slow to trust.", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "scenario", "Rain hits an empty pier at dusk.", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "first_mes", "She sets one hand on the crate.\n\n\"State the hour.\"", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "mes_example", "<START>\n{{user}}: Who waits?\n{{char}}: Count the exits.\n<START>\n{{user}}: The hour is late.\n{{char}}: Then start with the date.", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "creator_notes", "Intended user: adults who want a slow scene.", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "post_history_instructions", "{{original}}\nKeep the voice short.", { locked: false, useAsContext: true, origin: "generated" });
+    const llm = createMockLlm({
+      system_prompt: "{{original}}\nPlay the voice and stop.",
+    });
+    await generateField(card, "system_prompt", envFor(llm));
+    expect(fieldText(card.fields.system_prompt.value)).toBe("Play the voice and stop.");
+    const exported = exportCard(card);
+    expect(exported.blocked).toBe(false);
+    expect(exported.envelope?.data.system_prompt).toBe("{{original}}\nPlay the voice and stop.");
+    expect(exported.envelope?.data.post_history_instructions).toBe("{{original}}\nKeep the voice short.");
+    expect(fieldText(card.fields.system_prompt.value)).not.toContain("{{original}}");
+    expect(fieldText(card.fields.post_history_instructions.value)).toBe("{{original}}\nKeep the voice short.");
+  });
+
+  it("aborts a blurred plan as plan-invalid and does not write fields", async () => {
+    const dup = planJson({ ownership: { description: "the scar", personality: "the scar" } });
+    let plans = 0;
+    const llm = createMockLlm({
+      plan: () => {
+        plans += 1;
+        return dup;
+      },
+      name: () => "Mara",
+    });
+    const failed = await generateCard(createEmptyCard(), { llm });
+    expect(plans).toBe(2);
+    expect(failed.status).toBe("plan-invalid");
+    expect(failed.aborted).toBe(true);
+    expect(isEmptyValue(failed.card.fields.name.value)).toBe(true);
+  });
+
+  it("blocks a nickname that repeats the name", () => {
+    const card = createEmptyCard();
+    writeField(card, "name", "Rae", { locked: true, useAsContext: true, origin: "manual" });
+    writeField(card, "nickname", "rae", { locked: false, useAsContext: true, origin: "generated" });
+    expect(validateWrittenField(card, "nickname", 1).findings.some((f) => f.message === "nickname duplicates name")).toBe(true);
+    writeField(card, "nickname", "Ray", { locked: false, useAsContext: true, origin: "generated" });
+    expect(validateWrittenField(card, "nickname", 1).findings.some((f) => f.validator === "nickname")).toBe(false);
+  });
+
+  it("blocks an alternate greeting that repeats the opener or another greeting", () => {
+    const card = createEmptyCard();
+    const line = "The closet door clicks shut behind them.";
+    writeField(card, "first_mes", line, { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "alternate_greetings", [line, "Rain ticks on a distant roof."], { locked: false, useAsContext: true, origin: "generated" });
+    expect(validateWrittenField(card, "alternate_greetings", 20).findings.some((f) => f.validator === "overlap")).toBe(true);
+    writeField(card, "first_mes", "A kettle clicks off in the next room.", { locked: false, useAsContext: true, origin: "generated" });
+    writeField(card, "alternate_greetings", ["Rain ticks on a distant roof.", "Rain ticks on a distant roof."], { locked: false, useAsContext: true, origin: "generated" });
+    expect(validateWrittenField(card, "alternate_greetings", 20).findings.some((f) => f.message === "alternate_greetings repeat a sentence")).toBe(true);
+  });
+
+  it("drops a stale response after another run finishes", async () => {
+    const card = createEmptyCard({ runMode: "staged" });
+    lockAll(card);
+    writeField(card, "name", "Mara", { locked: true, useAsContext: true, origin: "manual" });
+    writeField(card, "description", "Kept sentence about the dock.", { locked: false, useAsContext: true, origin: "manual" });
+    let release: (value: string) => void = () => {};
+    const gate = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    let started = false;
+    const llm: LlmClient = async (req) => {
+      if (req.stage === "description") {
+        started = true;
+        const content = await gate;
+        const response: LlmResponse = { content, provider: "mock", inputTokens: 1, outputTokens: 1, cachedTokens: 0, costUSD: 0 };
+        return response;
+      }
+      if (req.stage === "audit") {
+        const response: LlmResponse = {
+          content: JSON.stringify({ findings: [] }),
+          provider: "mock",
+          inputTokens: 1,
+          outputTokens: 1,
+          cachedTokens: 0,
+          costUSD: 0,
+        };
+        return response;
+      }
+      throw new Error(`unexpected stage ${req.stage}`);
+    };
+    const pending = generateCard(card, { llm, planMode: "off" });
+    for (let i = 0; i < 50 && !started; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toBe(true);
+    const other = createEmptyCard({ runMode: "staged" });
+    lockAll(other);
+    await generateCard(other, { llm: createMockLlm({ audit: JSON.stringify({ findings: [] }) }), planMode: "off" });
+    release("STALE replacement sentence about the pier.");
+    const result = await pending;
+    expect(fieldText(result.card.fields.description.value)).toBe("Kept sentence about the dock.");
   });
 });
 
@@ -872,30 +1003,77 @@ function coldReplies(key: keyof typeof COLD_FIXTURES, repairs: string[]) {
   };
 }
 
-describe("one-shot cold fixtures", () => {
-  for (const key of ["relay", "isolde", "kenji"] as const) {
-    it(`${key} passes every gate on the first attempt`, async () => {
-      const repairs: string[] = [];
-      const result = await generateCard(createEmptyCard(), { llm: createMockLlm(coldReplies(key, repairs)) });
-      expect(repairs, repairs.join("\n\n")).toEqual([]);
-      expect(result.status).toBe("ok");
-      const failed = result.outcomes.filter((outcome) => outcome.status === "blocked" || outcome.status === "cost");
-      expect(failed).toEqual([]);
-      for (const name of FIELD_NAMES) {
-        if (isEmptyValue(result.card.fields[name].value)) continue;
-        const gate = validateWrittenField(result.card, name, result.card.fields[name].tokens);
-        expect(gate.findings, `${name}: ${gate.findings.map((f) => f.message).join("; ")}`).toEqual([]);
-      }
-      expect(validateBleed(result.card).pass).toBe(true);
-    });
+const PROSE_FIELDS: FieldName[] = [
+  "description",
+  "personality",
+  "scenario",
+  "first_mes",
+  "alternate_greetings",
+  "group_only_greetings",
+  "mes_example",
+  "system_prompt",
+  "post_history_instructions",
+  "creator_notes",
+];
 
-    it(`${key} exports with no blocks and no repairs`, async () => {
-      const repairs: string[] = [];
-      const result = await generateCard(createEmptyCard(), { llm: createMockLlm(coldReplies(key, repairs)) });
-      const exported = exportCard(result.card, { costUSD: result.costUSD });
-      expect(repairs, repairs.join("\n\n")).toEqual([]);
-      expect(exported.reasons).toEqual([]);
-      expect(exported.blocked).toBe(false);
-    });
+describe("acceptance cold fixtures", () => {
+  for (const mode of ["one-shot", "staged"] as const) {
+    for (const key of ["relay", "isolde", "kenji"] as const) {
+      it(`${key} ${mode} passes a full cold run with zero repairs`, async () => {
+        const repairs: string[] = [];
+        let plans = 0;
+        const replies = coldReplies(key, repairs);
+        const inner = createMockLlm(replies);
+        const llm: LlmClient = async (req) => {
+          if (req.stage === "plan") plans += 1;
+          if (req.stage !== "plan" && req.stage !== "audit" && req.attempt > 1) repairs.push(`${req.stage} attempt ${req.attempt}`);
+          return inner(req);
+        };
+        const result = await generateCard(createEmptyCard({ runMode: mode, groupCard: false }), { llm });
+        expect(repairs, repairs.join("\n\n")).toEqual([]);
+        expect(plans).toBe(1);
+        expect(result.status).toBe("ok");
+        const failed = result.outcomes.filter((outcome) => outcome.status === "blocked" || outcome.status === "cost");
+        expect(failed).toEqual([]);
+        const name = fieldText(result.card.fields.name.value).trim();
+        for (const field of PROSE_FIELDS) {
+          const text = fieldText(result.card.fields[field].value)
+            .split("\n")
+            .filter((line) => !/\{\{user\}\}\s*:/i.test(line))
+            .join("\n");
+          if (name) expect(text.toLowerCase(), field).not.toContain(name.toLowerCase());
+        }
+        const nick = fieldText(result.card.fields.nickname.value).trim();
+        expect(nick === "" || nick.toLowerCase() !== name.toLowerCase()).toBe(true);
+        for (const field of FIELD_NAMES) {
+          expect(fieldText(result.card.fields[field].value), field).not.toContain("{{original}}");
+        }
+        expect(result.card.meta.groupCard).toBe(false);
+        expect(isEmptyValue(result.card.fields.group_only_greetings.value)).toBe(true);
+        expect(fieldText(result.card.fields.creator.value).trim().length).toBeGreaterThan(0);
+        expect(fieldText(result.card.fields.character_version.value)).toBe("1.0.0");
+        if (mode === "one-shot") {
+          for (const field of Object.keys(MODE_BUDGETS["one-shot"]) as (keyof typeof MODE_BUDGETS["one-shot"])[]) {
+            expect(fieldText(result.card.fields[field].value).length).toBeLessThanOrEqual(MODE_BUDGETS["one-shot"][field].chars);
+          }
+        } else {
+          for (const field of FIELD_NAMES) {
+            expect(countTokens(fieldText(result.card.fields[field].value))).toBeLessThanOrEqual(TOKEN_BUDGETS[field]);
+          }
+        }
+        for (const field of FIELD_NAMES) {
+          if (isEmptyValue(result.card.fields[field].value)) continue;
+          const gate = validateWrittenField(result.card, field, result.card.fields[field].tokens);
+          expect(gate.findings, `${field}: ${gate.findings.map((f) => f.message).join("; ")}`).toEqual([]);
+        }
+        expect(validateBleed(result.card).pass).toBe(true);
+        const exported = exportCard(result.card, { costUSD: result.costUSD });
+        expect(exported.reasons).toEqual([]);
+        expect(exported.blocked).toBe(false);
+        expect(fieldText(result.card.fields.system_prompt.value)).not.toContain("{{original}}");
+        expect(exported.envelope?.data.system_prompt.startsWith("{{original}}\n")).toBe(true);
+        expect(exported.envelope?.data.post_history_instructions.startsWith("{{original}}\n")).toBe(true);
+      });
+    }
   }
 });

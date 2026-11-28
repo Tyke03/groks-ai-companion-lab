@@ -48,6 +48,12 @@ export function exportCard(
   }
   if (!String(data.creator || "").trim()) data.creator = opts.creatorHandle || "companionhub";
   if (!String(data.character_version || "").trim()) data.character_version = "1.0.0";
+  for (const name of ["system_prompt", "post_history_instructions"] as const) {
+    const text = String(data[name] ?? "");
+    if (!text.trim()) continue;
+    const body = text.replace(/^(?:\s*\{\{original\}\}\s*)+/i, "").trim();
+    if (body) data[name] = `{{original}}\n${body}`;
+  }
   data.modification_date = now;
   if (!data.creation_date) data.creation_date = now;
   data.extensions = {

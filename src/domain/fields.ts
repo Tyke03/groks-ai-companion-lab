@@ -51,9 +51,9 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     derived: true,
     lint: [],
     contract: {
-      mustCover: "a plainer, shorter substitute for the name; a diminutive only when the name is multi-word",
+      mustCover: "a spelling variant that changes pronunciation, only when the name is ambiguous to TTS. Not a second name, not a pet name.",
       mustNot: "a second character, a scene",
-      lengthHint: "one short substitute",
+      lengthHint: "",
       pov: "the substitute only. No prose.",
       format: "plain text",
     },
@@ -84,8 +84,8 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["bleed", "agency"],
     contract: {
       mustCover: "body, wardrobe, habitual mannerisms, history, current life circumstances",
-      mustNot: "any current scene, dialogue, staging, mechanics, the tell inventory",
-      lengthHint: "900-1100 words, 4-6 paragraphs",
+      mustNot: "any current scene, dialogue, staging, mechanics, the tell inventory; explaining a tell; perform it and move on",
+      lengthHint: "4-6 paragraphs",
       pov: "third person only. No 'you'.",
       format: "plain prose, no headings, no lists",
     },
@@ -99,8 +99,8 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["agency"],
     contract: {
       mustCover: "temperament, contradictions, what she wants versus what she admits, the full tell inventory",
-      mustNot: "stage directions, 'if/when {{user}}', scene, appearance",
-      lengthHint: "220-300 words",
+      mustNot: "stage directions, 'if/when {{user}}', scene, appearance; performing a tell; name and explain only",
+      lengthHint: "",
       pov: "third person only. No 'you'.",
       format: "plain prose, no headings, no lists",
     },
@@ -114,8 +114,8 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["bleed"],
     contract: {
       mustCover: "the standing situation that hosts the opening: place, time, who is present, the pressure. The opening beat is already written; write around it.",
-      mustNot: "dialogue, stage direction, the opening beat itself, appearance, backstory",
-      lengthHint: "120-170 words",
+      mustNot: "dialogue, stage direction, the opening beat itself, appearance, backstory; explaining a tell; perform it and move on",
+      lengthHint: "",
       pov: "third person. 'The party', not 'you've ended up at the party'.",
       format: "plain prose, no headings, no lists",
     },
@@ -129,8 +129,8 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["agency", "jargon"],
     contract: {
       mustCover: "the inciting instant, her first physical action, her first line",
-      mustNot: "re-describing the room, restating the situation, mechanics",
-      lengthHint: "130-180 words",
+      mustNot: "re-describing the room, restating the situation, mechanics; explaining a tell; perform it and move on",
+      lengthHint: "2-4 paragraphs",
       pov: "third person for her. {{user}} may appear only as an object.",
       format: "plain prose, 2-4 paragraphs",
     },
@@ -144,7 +144,7 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["agency", "jargon", "array"],
     contract: {
       mustCover: "other opening messages, each a different situation",
-      mustNot: "mechanics, a merged blob of several greetings in one item",
+      mustNot: "mechanics, a merged blob of several greetings in one item; explaining a tell; perform it and move on",
       lengthHint: "2-4 paragraphs each",
       pov: "third person for the character. {{user}} may appear only as an object.",
       format: "JSON {\"items\": string[]}. Each item is 2-4 paragraphs and ends on a hook.",
@@ -159,7 +159,7 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["agency", "jargon", "array"],
     contract: {
       mustCover: "openers used only when several characters share the chat",
-      mustNot: "a solo scene, mechanics",
+      mustNot: "a solo scene, mechanics; explaining a tell; perform it and move on",
       lengthHint: "2-4 paragraphs each",
       pov: "third person. Several people may be present.",
       format: "JSON {\"items\": string[]}",
@@ -174,7 +174,7 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["<START> structure"],
     contract: {
       mustCover: "example dialogue the runtime will imitate",
-      mustNot: "narration of the player, mechanics essays",
+      mustNot: "narration of the player, mechanics essays; explaining a tell; perform it and move on",
       lengthHint: "2-3 exchanges",
       pov: "lines labeled {{user}}: and {{char}}:.",
       format: "exactly <START> before each exchange, lines {{user}}: and {{char}}:, 2-3 exchanges",
@@ -189,8 +189,8 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["bleed"],
     contract: {
       mustCover: "how the model plays the character: voice, format, and progression",
-      mustNot: "the scene, the dossier, reminders that belong after history",
-      lengthHint: "150-220 words",
+      mustNot: "the scene, the dossier, reminders that belong after history; listing the full inventory; at most one tell per rule",
+      lengthHint: "",
       pov: "second person for the model. Rules, not scene.",
       format: "no header line",
     },
@@ -204,7 +204,7 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     lint: ["bleed"],
     contract: {
       mustCover: "3-4 hooks only; the rules live in system_prompt",
-      mustNot: "a second system prompt, a scene, a stage ladder",
+      mustNot: "a second system prompt, a scene, a stage ladder; naming any tell",
       lengthHint: "3-4 lines, 3 bullets maximum",
       pov: "hooks only. No scene.",
       format: "plain lines or up to 3 bullets",
@@ -218,8 +218,8 @@ export const FIELD_REGISTRY: Record<FieldName, FieldDef> = {
     derived: false,
     lint: ["jargon"],
     contract: {
-      mustCover: "notes for the human who downloads the card, including an Intended user: line",
-      mustNot: "UI control names, model-facing rules",
+      mustCover: "notes for the human who downloads the card, including an Intended user: line. MUST use facts.relationship_status and facts.who_cheated accurately; a wrong relationship label is a blocking failure.",
+      mustNot: "UI control names, model-facing rules; explaining a tell; perform it and move on",
       lengthHint: "a short note",
       pov: "written to the human reader.",
       format: "human-facing prose. No button or menu names.",

@@ -13,6 +13,13 @@ const VALID_PLAN = JSON.stringify({
   voice_rules: ["short sentences", "no comfort offered", "name the object in hand"],
   contradictions: [],
   directives: ["Keep the archive key in description only."],
+  facts: {
+    relationship_status: "strangers who share the archive key",
+    who_cheated: "nobody",
+    who_is_present: "the archivist and one visitor",
+    who_works_where: "the night archive",
+    stakes: "the key can still be lost",
+  },
 });
 
 vi.mock("@/integrations/supabase/client", () => ({
@@ -94,9 +101,9 @@ describe("CharacterCardBuilder canonical AI + R7 export sanitization", () => {
       if (field === "alternate_greetings" || field === "group_only_greetings") {
         result = JSON.stringify({
           items: [
-            "She taps the ledger.\n\n\"You are early.\"",
-            "She closes the shutter.\n\n\"Stay out of sight. What now?\"",
-            "She slides a key across the desk.\n\n\"Your move.\"",
+            "Fog rolls across the empty quay before dawn.",
+            "A market bell rings over crates of oranges.",
+            "Snow piles against a locked greenhouse door.",
           ],
         });
       }

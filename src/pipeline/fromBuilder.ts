@@ -1,7 +1,7 @@
 import type { CardData as BuilderCard } from "../lib/cardTypes";
 import type { FieldPolicies } from "../lib/cardFieldMeta";
 import { getFieldPolicy, hasFieldText } from "../lib/cardFieldMeta";
-import type { Card, FieldName } from "../domain/card";
+import type { Card, CardRunMode, FieldName } from "../domain/card";
 import { fieldText } from "../domain/card";
 import { createEmptyCard, writeField } from "../domain/create";
 import { policyFromBuilder } from "../domain/policy";
@@ -21,7 +21,7 @@ function asArray(value: unknown): string[] {
 export function cardFromBuilder(
   data: BuilderCard,
   policies: FieldPolicies | undefined,
-  meta: { groupCard?: boolean; realPerson?: boolean } = {},
+  meta: { groupCard?: boolean; realPerson?: boolean; runMode?: CardRunMode } = {},
 ): Card {
   const card = createEmptyCard(meta);
   const names: FieldName[] = [

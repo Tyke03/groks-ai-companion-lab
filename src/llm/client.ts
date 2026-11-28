@@ -4,6 +4,7 @@ import { SYSTEM_PROMPT } from "../prompts/load";
 import { priceUSD } from "../router/cost";
 import type { StageRoute } from "../router/stages";
 import { schemaBody, type SchemaName } from "../validators/schema";
+import { isCurrentRun, StaleRunError } from "./runGuard";
 import { stageSeed, type LlmClient, type LlmRequest, type LlmResponse } from "./types";
 
 export function assertCacheKey(req: LlmRequest): void {
@@ -23,6 +24,7 @@ export function buildRequest(opts: {
   cardId: string;
   attempt: number;
   systemCacheHit?: boolean;
+  runId?: string;
 }): LlmRequest {
   const schemaName = opts.route.schema as SchemaName | undefined;
   return {
@@ -45,6 +47,7 @@ export function buildRequest(opts: {
     promptCacheKey: PIPELINE_CONFIG.cacheKey,
     attempt: opts.attempt,
     systemCacheHit: opts.systemCacheHit === true,
+    runId: opts.runId,
   };
 }
 
@@ -66,5 +69,6 @@ export function withMeasuredCost(req: LlmRequest, res: LlmResponse): LlmResponse
 export async function complete(llm: LlmClient, req: LlmRequest): Promise<LlmResponse> {
   assertCacheKey(req);
   const res = await llm(req);
+  if (req.runId && !isCurrentRun(req.runId)) throw new StaleRunError();
   return withMeasuredCost(req, res);
 }

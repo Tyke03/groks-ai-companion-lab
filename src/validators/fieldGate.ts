@@ -1,3 +1,5 @@
+import { TOKEN_BUDGETS } from "../config/budgets";
+import { oneShotBudget } from "../config/modes";
 import { countTokens } from "../context/budgets";
 import type { Card, FieldName } from "../domain/card";
 import { fieldText } from "../domain/card";
@@ -26,18 +28,46 @@ function mesExampleOk(text: string): string | null {
   return null;
 }
 
+function budgetFindings(card: Card, field: FieldName, tokens: number, text: string): Finding[] {
+  const mode = card.meta.runMode === "staged" ? "staged" : "one-shot";
+  if (mode === "one-shot") {
+    const row = oneShotBudget(field);
+    if (!row) return [];
+    if (text.length > row.chars) {
+      return [{
+        validator: "budget",
+        field,
+        blocking: true,
+        message: `${text.length} characters over cap ${row.chars}`,
+      }];
+    }
+    return [];
+  }
+  const budget = TOKEN_BUDGETS[field];
+  const value = card.fields[field].value;
+  if (FIELD_REGISTRY[field].format === "array" && Array.isArray(value)) {
+    return value.flatMap((item) => validateBudget(field, countTokens(item), budget).findings);
+  }
+  return validateBudget(field, tokens, budget).findings;
+}
+
 export function validateWrittenField(card: Card, field: FieldName, tokens: number): GateResult {
   const state = card.fields[field];
   const text = fieldText(state.value);
   const findings: Finding[] = [];
-  const budget = FIELD_REGISTRY[field].budgetTokens;
   findings.push(...validateMarkdown(field, text).findings);
-  if (FIELD_REGISTRY[field].format === "array" && Array.isArray(state.value)) {
-    for (const item of state.value) {
-      findings.push(...validateBudget(field, countTokens(item), budget).findings);
+  findings.push(...budgetFindings(card, field, tokens, text));
+  if (field === "nickname") {
+    const nick = text.trim();
+    const name = fieldText(card.fields.name.value).trim();
+    if (nick && name && nick.toLowerCase() === name.toLowerCase()) {
+      findings.push({
+        validator: "nickname",
+        field,
+        blocking: true,
+        message: "nickname duplicates name",
+      });
     }
-  } else {
-    findings.push(...validateBudget(field, tokens, budget).findings);
   }
   findings.push(...validateAgency(field, text).findings);
   findings.push(...validateMacro(card, field, text).findings);

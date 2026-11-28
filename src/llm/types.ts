@@ -19,6 +19,8 @@ export interface LlmRequest {
   seed: number;
   promptCacheKey: string;
   attempt: number;
+  /** Set by generateCard. A response whose id is not the active run is dropped. */
+  runId?: string;
   /** True after this card has already paid fresh rates for the frozen system prompt. */
   systemCacheHit?: boolean;
 }

@@ -65,6 +65,14 @@ export interface CardData {
   character_book?: CharacterBook;
 }
 
+export interface PlanFacts {
+  relationship_status: string;
+  who_cheated: string;
+  who_is_present: string;
+  who_works_where: string;
+  stakes: string;
+}
+
 export interface PlanRecord {
   ownership: Partial<Record<FieldName, string>>;
   tells: string[];
@@ -72,13 +80,27 @@ export interface PlanRecord {
   voice_rules: string[];
   contradictions: { a: string; b: string; kind?: string; quoteA: string; quoteB: string; fix?: string }[];
   directives: string[];
+  facts: PlanFacts;
 }
+
+export const EMPTY_FACTS: PlanFacts = {
+  relationship_status: "",
+  who_cheated: "",
+  who_is_present: "",
+  who_works_where: "",
+  stakes: "",
+};
+
+/** Budget mode. Separate from the builder's whole-card policy mode. */
+export type CardRunMode = "one-shot" | "staged";
 
 export interface CardMeta {
   groupCard: boolean;
   realPerson: boolean;
   sourceFormat?: "v1" | "v2" | "wpp" | "raw";
   plan?: PlanRecord;
+  /** Defaults to one-shot when a card is created. */
+  runMode?: CardRunMode;
 }
 
 export interface Card {

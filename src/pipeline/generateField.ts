@@ -1,11 +1,14 @@
+import { TOKEN_BUDGETS } from "../config/budgets";
+import { oneShotBudget } from "../config/modes";
 import { PIPELINE_CONFIG } from "../config/pipeline";
 import { buildContext } from "../context/assembler";
-import { countTokens, truncateToBudget } from "../context/budgets";
+import { countTokens, truncateToBudget, truncateToChars } from "../context/budgets";
 import { parseItems, renderFieldBody } from "../context/format";
-import { isEmptyValue, type Card, type FieldName, type PlanRecord } from "../domain/card";
+import { isEmptyValue, type Card, type FieldName, type FieldPolicy, type PlanFacts, type PlanRecord } from "../domain/card";
 import { FIELD_REGISTRY } from "../domain/fields";
 import { writeField } from "../domain/create";
 import { buildRequest, complete } from "../llm/client";
+import { StaleRunError } from "../llm/runGuard";
 import { parseModelJson, type LlmClient } from "../llm/types";
 import { STAGE_PROMPTS } from "../prompts/load";
 import type { CostGuard } from "../router/cost";
@@ -14,6 +17,7 @@ import { routeFor, type StageRoute } from "../router/stages";
 import { emit, fnv } from "../telemetry/events";
 import { balanceMarkdown } from "../validators/markdown";
 import { validateSchema, type SchemaName } from "../validators/schema";
+import { sanitizeFieldText, stripLeadingOriginal } from "./sanitizeField";
 import { validateWrittenField } from "../validators/fieldGate";
 import type { Finding } from "../validators/types";
 
@@ -33,6 +37,9 @@ export interface WriteEnv {
   beats: PlanRecord["beats"];
   voice_rules: string[];
   contradictions: PlanRecord["contradictions"];
+  facts: PlanFacts;
+  /** Stamped on every request for this card. Absent on a direct field call. */
+  runId?: string;
   cost: CostGuard;
   escalations: EscalationBudget;
   control?: { aborted: boolean };
@@ -46,20 +53,48 @@ function mustCover(field: FieldName, env: WriteEnv): string {
   return FIELD_REGISTRY[field].contract.mustCover;
 }
 
+const FACT_FIELDS = new Set<FieldName>([
+  "description",
+  "personality",
+  "scenario",
+  "first_mes",
+  "alternate_greetings",
+  "mes_example",
+  "creator_notes",
+]);
+
+function factsInjection(field: FieldName, env: WriteEnv): string {
+  if (!FACT_FIELDS.has(field)) return "";
+  const facts = env.facts;
+  const lines = [facts.relationship_status, facts.who_cheated, facts.who_is_present, facts.who_works_where, facts.stakes];
+  if (lines.every((line) => !line.trim())) return "";
+  return [
+    "FACTS (immutable, never contradict, never restate)",
+    `relationship_status: ${facts.relationship_status}`,
+    `who_cheated: ${facts.who_cheated}`,
+    `who_is_present: ${facts.who_is_present}`,
+    `who_works_where: ${facts.who_works_where}`,
+    `stakes: ${facts.stakes}`,
+  ].join("\n");
+}
+
 function stageInjection(field: FieldName, env: WriteEnv): string {
+  const parts: string[] = [];
+  const facts = factsInjection(field, env);
+  if (facts) parts.push(facts);
   if (field === "personality" && env.tells.length) {
-    return `TELL INVENTORY (use all of these):\n${env.tells.join("\n")}`;
+    parts.push(`TELL INVENTORY (use all of these):\n${env.tells.join("\n")}`);
   }
   if (field === "first_mes" && (env.beats.inciting || env.beats.opening)) {
-    return `BEAT:\n${env.beats.inciting}\n${env.beats.opening}`;
+    parts.push(`BEAT:\n${env.beats.inciting}\n${env.beats.opening}`);
   }
   if (field === "scenario" && env.beats.inciting) {
-    return `ALREADY WRITTEN — DO NOT RESTAGE:\n${env.beats.inciting}`;
+    parts.push(`ALREADY WRITTEN — DO NOT RESTAGE:\n${env.beats.inciting}`);
   }
   if ((field === "system_prompt" || field === "post_history_instructions") && env.voice_rules.length) {
-    return `VOICE RULES (tells live in personality; do not restate them):\n${env.voice_rules.join("\n")}`;
+    parts.push(`VOICE RULES (tells live in personality; do not restate them):\n${env.voice_rules.join("\n")}`);
   }
-  return "";
+  return parts.join("\n\n");
 }
 
 function userTurn(card: Card, field: FieldName, note: string, env: WriteEnv): string {
@@ -97,16 +132,34 @@ function applyParsed(field: FieldName, content: string): string | string[] {
   return balanceMarkdown(content.trim());
 }
 
-function remember(card: Card, field: FieldName, value: string | string[]): number {
-  writeField(card, field, value, { origin: "generated" });
-  const tokens = countTokens(renderFieldBody(value));
+const SKIP_NAME_SWAP = new Set<FieldName>(["name", "nickname", "creator", "character_version"]);
+
+export function remember(
+  card: Card,
+  field: FieldName,
+  value: string | string[],
+  policy?: Partial<FieldPolicy>,
+): number {
+  // Nickname stays literal so the duplicate-name gate can see it.
+  const named = SKIP_NAME_SWAP.has(field) ? value : sanitizeFieldText(value, card.fields.name);
+  const cleaned = stripLeadingOriginal(named);
+  writeField(card, field, cleaned, policy ?? { origin: "generated" });
+  const tokens = countTokens(renderFieldBody(cleaned));
   card.fields[field].tokens = tokens;
   return tokens;
 }
 
 function applyTruncation(card: Card, field: FieldName): void {
-  const budget = FIELD_REGISTRY[field].budgetTokens;
   const value = card.fields[field].value;
+  const mode = card.meta.runMode === "staged" ? "staged" : "one-shot";
+  if (mode === "one-shot") {
+    const row = oneShotBudget(field);
+    if (!row) return;
+    const cut = (text: string) => truncateToChars(text, row.chars);
+    remember(card, field, Array.isArray(value) ? value.map(cut) : cut(value));
+    return;
+  }
+  const budget = TOKEN_BUDGETS[field];
   if (Array.isArray(value)) {
     remember(card, field, value.map((item) => truncateToBudget(item, budget)));
     return;
@@ -134,8 +187,15 @@ async function callStage(
     cardId: env.cardId,
     attempt,
     systemCacheHit: env.systemCacheHit,
+    runId: env.runId,
   });
-  const res = await complete(env.llm, req);
+  let res;
+  try {
+    res = await complete(env.llm, req);
+  } catch (err) {
+    if (err instanceof StaleRunError) return "aborted";
+    throw err;
+  }
   env.systemCacheHit = true;
   const crossed = env.cost.add(res.costUSD);
   emit("stage.done", {

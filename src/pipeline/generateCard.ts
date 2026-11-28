@@ -1,12 +1,11 @@
 import { PIPELINE_CONFIG } from "../config/pipeline";
 import { INJECTION_GUARD } from "../context/assembler";
-import { countTokens } from "../context/budgets";
 import { renderFieldBody } from "../context/format";
-import type { Card, FieldName, PlanRecord } from "../domain/card";
-import { FIELD_NAMES, isEmptyValue } from "../domain/card";
-import { writeField } from "../domain/create";
+import type { Card, FieldName, PlanFacts, PlanRecord } from "../domain/card";
+import { EMPTY_FACTS, FIELD_NAMES, isEmptyValue } from "../domain/card";
 import { LOCK_AFTER_STAGE, STAGE_ORDER } from "../domain/fields";
 import { buildRequest, complete } from "../llm/client";
+import { beginRun, endRun, StaleRunError } from "../llm/runGuard";
 import { parseModelJson, type LlmClient } from "../llm/types";
 import { STAGE_PROMPTS } from "../prompts/load";
 import { CostGuard } from "../router/cost";
@@ -16,7 +15,7 @@ import { emit, fnv } from "../telemetry/events";
 import { validateQuotes, type QuotePair } from "../validators/quotes";
 import { validateSchema } from "../validators/schema";
 import type { Finding } from "../validators/types";
-import { generateField, repairField, type FieldWriteResult, type WriteEnv } from "./generateField";
+import { generateField, remember, repairField, type FieldWriteResult, type WriteEnv } from "./generateField";
 import { shouldGenerate, shouldKeepDerived, walkStages } from "./dag";
 
 export interface GenerateResult {
@@ -26,8 +25,10 @@ export interface GenerateResult {
   aborted: boolean;
   costAborted: boolean;
   costUSD: number;
-  status: "ok" | "plan-failed";
+  status: "ok" | "plan-failed" | "plan-invalid";
 }
+
+let runSeq = 0;
 
 const FIELD_SET = new Set<string>(FIELD_NAMES);
 
@@ -41,8 +42,22 @@ function digest(card: Card): string[] {
   }).filter(Boolean);
 }
 
-export function asPlan(parsed: unknown): PlanRecord | null {
-  if (!validateSchema("plan", parsed).pass) return null;
+type PlanRead = { ok: true; plan: PlanRecord } | { ok: false; reason: "schema" | "exclusive" };
+
+function readFacts(value: unknown): PlanFacts | null {
+  if (!value || typeof value !== "object") return null;
+  const body = value as Record<string, unknown>;
+  const keys = ["relationship_status", "who_cheated", "who_is_present", "who_works_where", "stakes"] as const;
+  const facts = {} as PlanFacts;
+  for (const key of keys) {
+    if (typeof body[key] !== "string") return null;
+    facts[key] = body[key].trim();
+  }
+  return facts;
+}
+
+export function readPlan(parsed: unknown): PlanRead {
+  if (!validateSchema("plan", parsed).pass) return { ok: false, reason: "schema" };
   const body = parsed as {
     ownership?: Record<string, unknown>;
     tells?: unknown[];
@@ -50,25 +65,43 @@ export function asPlan(parsed: unknown): PlanRecord | null {
     voice_rules?: unknown[];
     contradictions?: QuotePair[];
     directives?: unknown[];
+    facts?: unknown;
   };
   const ownership: Partial<Record<FieldName, string>> = {};
   for (const [key, value] of Object.entries(body.ownership ?? {})) {
     if (!FIELD_SET.has(key) || typeof value !== "string" || !value.trim()) continue;
     ownership[key as FieldName] = value.trim();
   }
+  const seen = new Set<string>();
+  for (const fact of Object.values(ownership)) {
+    if (seen.has(fact)) return { ok: false, reason: "exclusive" };
+    seen.add(fact);
+  }
   const tells = (body.tells ?? []).filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean);
   const inciting = typeof body.beats?.inciting === "string" ? body.beats.inciting.trim() : "";
   const opening = typeof body.beats?.opening === "string" ? body.beats.opening.trim() : "";
   const voice_rules = (body.voice_rules ?? []).filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean);
-  if (tells.length < 3 || !inciting || !opening) return null;
+  const facts = readFacts(body.facts);
+  if (tells.length < 3 || !inciting || !opening || !facts) return { ok: false, reason: "schema" };
   const contradictions = (body.contradictions ?? []).filter(
     (item) => item && typeof item.quoteA === "string" && typeof item.quoteB === "string" && typeof item.a === "string",
   );
   const directives = (body.directives ?? []).filter((d): d is string => typeof d === "string" && d.trim().length > 0);
-  return { ownership, tells, beats: { inciting, opening }, voice_rules, contradictions, directives };
+  return { ok: true, plan: { ownership, tells, beats: { inciting, opening }, voice_rules, contradictions, directives, facts } };
 }
 
-async function requestPlan(card: Card, env: WriteEnv, attempt: number): Promise<PlanRecord | "cost" | "aborted" | null> {
+export function asPlan(parsed: unknown): PlanRecord | null {
+  const read = readPlan(parsed);
+  return read.ok ? read.plan : null;
+}
+
+type PlanFetch = PlanRecord | { reason: "schema" | "exclusive" } | "aborted" | "cost";
+
+function isPlan(value: PlanFetch): value is PlanRecord {
+  return typeof value === "object" && value !== null && !("reason" in value);
+}
+
+async function requestPlan(card: Card, env: WriteEnv, attempt: number): Promise<PlanFetch> {
   if (env.control?.aborted) return "aborted";
   if (env.cost.exhausted) return "cost";
   const user = [INJECTION_GUARD, STAGE_PROMPTS.plan, env.brief ? `<<BRIEF>>\n${env.brief}\n<<END_BRIEF>>` : "", ...digest(card)]
@@ -82,25 +115,30 @@ async function requestPlan(card: Card, env: WriteEnv, attempt: number): Promise<
       cardId: env.cardId,
       attempt,
       systemCacheHit: env.systemCacheHit,
+      runId: env.runId,
     });
     emit("stage.start", { stage: "plan", field: "plan" });
     const res = await complete(env.llm, req);
     env.systemCacheHit = true;
     env.cost.add(res.costUSD);
     emit("stage.done", { stage: "plan", field: "plan", tokens: res.inputTokens + res.outputTokens, cost: Number(res.costUSD.toFixed(6)), ms: 0 });
-    return asPlan(parseModelJson(res.content));
-  } catch {
-    return null;
+    const read = readPlan(parseModelJson(res.content));
+    if (!read.ok) return { reason: read.reason };
+    return read.plan;
+  } catch (err) {
+    if (err instanceof StaleRunError) return "aborted";
+    return { reason: "schema" };
   }
 }
 
-async function runPlan(card: Card, env: WriteEnv): Promise<PlanRecord | "plan-failed" | "aborted" | "cost"> {
+async function runPlan(card: Card, env: WriteEnv): Promise<PlanRecord | "plan-failed" | "plan-invalid" | "aborted" | "cost"> {
   const first = await requestPlan(card, env, 1);
   if (first === "aborted" || first === "cost") return first;
-  if (first) return first;
+  if (isPlan(first)) return first;
   const second = await requestPlan(card, env, 2);
   if (second === "aborted" || second === "cost") return second;
-  if (second) return second;
+  if (isPlan(second)) return second;
+  if (first.reason === "exclusive" || second.reason === "exclusive") return "plan-invalid";
   return "plan-failed";
 }
 
@@ -119,6 +157,7 @@ async function runAudit(card: Card, env: WriteEnv): Promise<void> {
         cardId: env.cardId,
         attempt: cycles,
         systemCacheHit: env.systemCacheHit,
+        runId: env.runId,
       });
       emit("stage.start", { stage: "audit", field: "audit" });
       const res = await complete(env.llm, req);
@@ -162,11 +201,9 @@ async function runAudit(card: Card, env: WriteEnv): Promise<void> {
   }
 }
 
-function applyDerived(card: Card, field: "creator" | "character_version", creatorHandle: string): void {
+export function applyDerived(card: Card, field: "creator" | "character_version", value: string): void {
   if (shouldKeepDerived(card, field)) return;
-  const value = field === "creator" ? creatorHandle : "1.0.0";
-  writeField(card, field, value, { locked: true, useAsContext: false, origin: "manual" });
-  card.fields[field].tokens = countTokens(value);
+  remember(card, field, value, { locked: true, useAsContext: false, origin: "manual" });
 }
 
 export async function generateCard(
@@ -182,6 +219,9 @@ export async function generateCard(
     onFieldDone?: (field: FieldName, status: FieldWriteResult["status"], provider?: string) => void;
   },
 ): Promise<GenerateResult> {
+  const runId = `run-${Date.now().toString(36)}-${runSeq += 1}`;
+  beginRun(runId);
+  try {
   const env: WriteEnv = {
     llm: opts.llm,
     cardId: opts.cardId ?? "card",
@@ -192,6 +232,8 @@ export async function generateCard(
     beats: card.meta.plan?.beats ?? { inciting: "", opening: "" },
     voice_rules: [...(card.meta.plan?.voice_rules ?? [])],
     contradictions: [...(card.meta.plan?.contradictions ?? [])],
+    facts: { ...(card.meta.plan?.facts ?? EMPTY_FACTS) },
+    runId,
     cost: new CostGuard(),
     escalations: escalationBudget(),
     control: opts.control,
@@ -213,9 +255,9 @@ export async function generateCard(
 
   if ((opts.planMode ?? "always") === "always") {
     const plan = await runPlan(card, env);
-    if (plan === "plan-failed") {
+    if (plan === "plan-failed" || plan === "plan-invalid") {
       aborted = true;
-      return finish("plan-failed");
+      return finish(plan);
     }
     if (plan === "aborted") {
       aborted = true;
@@ -231,6 +273,7 @@ export async function generateCard(
     env.beats = plan.beats;
     env.voice_rules = plan.voice_rules;
     env.contradictions = plan.contradictions;
+    env.facts = plan.facts;
     card.meta.plan = plan;
     if (env.cost.exhausted) costAborted = true;
   }
@@ -249,7 +292,7 @@ export async function generateCard(
     }
     const field = stage;
     if (field === "creator" || field === "character_version") {
-      applyDerived(card, field, handle);
+      applyDerived(card, field, field === "creator" ? handle : "1.0.0");
       outcomes.push({ field, status: "filled" });
       continue;
     }
@@ -270,4 +313,7 @@ export async function generateCard(
   }
 
   return finish("ok");
+  } finally {
+    endRun(runId);
+  }
 }

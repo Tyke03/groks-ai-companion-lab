@@ -21,6 +21,14 @@ export function budgetPasses(tokens: number, budget: number): boolean {
  * Cut at the last sentence end that still fits, then re-balance emphasis.
  * Never returns a mid-token slice: the cut is on decoded text, then re-counted.
  */
+export function truncateToChars(text: string, chars: number): string {
+  if (text.length <= chars) return balanceMarkdown(text);
+  let cut = text.slice(0, chars);
+  const sentence = cut.match(/^[\s\S]*[.!?](?=(?:\s|$))/);
+  if (sentence && sentence[0].trim()) cut = sentence[0];
+  return balanceMarkdown(cut.trim());
+}
+
 export function truncateToBudget(text: string, budget: number): string {
   if (countTokens(text) <= budget) return balanceMarkdown(text);
   let lo = 0;

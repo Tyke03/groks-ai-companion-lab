@@ -37,7 +37,7 @@ export function createEmptyCard(meta: Partial<CardMeta> = {}): Card {
       modification_date: now,
     },
     fields,
-    meta: { groupCard: false, realPerson: false, ...meta },
+    meta: { groupCard: false, realPerson: false, runMode: "one-shot", ...meta },
   };
 }
 

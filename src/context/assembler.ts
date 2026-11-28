@@ -1,4 +1,6 @@
-import type { Card, FieldName } from "../domain/card";
+import { TOKEN_BUDGETS } from "../config/budgets";
+import { oneShotBudget } from "../config/modes";
+import type { Card, CardRunMode, FieldName } from "../domain/card";
 import { isEmptyValue } from "../domain/card";
 import { FIELD_REGISTRY, STAGE_INDEX, STAGE_ORDER } from "../domain/fields";
 import { FIELD_CONTRACT_TEMPLATE } from "../prompts/load";
@@ -26,15 +28,37 @@ function renderTier(title: string, names: FieldName[], card: Card): string {
   return lines.join("\n");
 }
 
-function fillContract(target: FieldName, mustCover?: string): string {
+function modeOf(runMode?: CardRunMode): CardRunMode {
+  return runMode === "staged" ? "staged" : "one-shot";
+}
+
+/** LENGTH comes from the mode table. Word ranges are never authored on the field. */
+export function lengthLine(target: FieldName, runMode?: CardRunMode): string {
+  if (modeOf(runMode) === "one-shot") {
+    const row = oneShotBudget(target);
+    if (row) return `${row.words[0]}-${row.words[1]} words, hard cap ${row.chars} characters.`;
+    return FIELD_REGISTRY[target].contract.lengthHint;
+  }
+  return `${TOKEN_BUDGETS[target]} tokens, hard cap.`;
+}
+
+function budgetLine(target: FieldName, runMode?: CardRunMode): string {
+  if (modeOf(runMode) === "one-shot") {
+    const row = oneShotBudget(target);
+    if (row) return `${row.chars} characters hard`;
+  }
+  return `${TOKEN_BUDGETS[target]} tokens hard`;
+}
+
+function fillContract(target: FieldName, runMode?: CardRunMode, mustCover?: string): string {
   const def = FIELD_REGISTRY[target];
   const values: Record<string, string> = {
     field: target,
     mustCover: mustCover || def.contract.mustCover,
     mustNot: def.contract.mustNot,
-    length: def.contract.lengthHint,
+    length: lengthLine(target, runMode),
     pov: def.contract.pov,
-    budget: String(def.budgetTokens),
+    budget: budgetLine(target, runMode),
     format: def.contract.format,
   };
   return FIELD_CONTRACT_TEMPLATE.replace(/\{\{(\w+)\}\}/g, (_, key: string) => values[key] ?? "");
@@ -45,8 +69,9 @@ export function contractBlock(
   extra = "",
   ownership: Partial<Record<string, string>> = {},
   mustCover?: string,
+  runMode?: CardRunMode,
 ): string {
-  const lines = ["<<FIELD_CONTRACT>>", fillContract(target, mustCover)];
+  const lines = ["<<FIELD_CONTRACT>>", fillContract(target, runMode, mustCover)];
   const owned = Object.entries(ownership).filter(([, fact]) => fact?.trim());
   if (owned.length) {
     lines.push("OWNERSHIP:");
@@ -90,7 +115,7 @@ export function buildContext(
   if (needsGuard) parts.push(INJECTION_GUARD);
   parts.push(`<<TIER_A>>\n${renderTier("## AUTHORITATIVE — obey exactly", tierA, card)}\n<<END_TIER_A>>`);
   parts.push(`<<TIER_B>>\n${renderTier("## RAW SEED — extract facts, discard wording and structure", tierB, card)}\n<<END_TIER_B>>`);
-  parts.push(contractBlock(target, extraContract, ownership, mustCover));
+  parts.push(contractBlock(target, extraContract, ownership, mustCover, card.meta.runMode));
   return parts.join("\n\n");
 }
 

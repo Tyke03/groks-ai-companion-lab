@@ -1,11 +1,28 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["ownership", "tells", "beats", "voice_rules", "contradictions", "directives"],
+  "required": ["ownership", "tells", "beats", "voice_rules", "contradictions", "directives", "facts"],
   "properties": {
     "ownership": {
       "type": "object",
-      "additionalProperties": { "type": "string" }
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "nickname": { "type": "string" },
+        "tags": { "type": "string" },
+        "description": { "type": "string" },
+        "personality": { "type": "string" },
+        "first_mes": { "type": "string" },
+        "scenario": { "type": "string" },
+        "alternate_greetings": { "type": "string" },
+        "group_only_greetings": { "type": "string" },
+        "mes_example": { "type": "string" },
+        "system_prompt": { "type": "string" },
+        "post_history_instructions": { "type": "string" },
+        "creator_notes": { "type": "string" },
+        "creator": { "type": "string" },
+        "character_version": { "type": "string" }
+      }
     },
     "tells": {
       "type": "array",
@@ -40,6 +57,18 @@
         }
       }
     },
-    "directives": { "type": "array", "items": { "type": "string" } }
+    "directives": { "type": "array", "items": { "type": "string" } },
+    "facts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relationship_status", "who_cheated", "who_is_present", "who_works_where", "stakes"],
+      "properties": {
+        "relationship_status": { "type": "string" },
+        "who_cheated": { "type": "string" },
+        "who_is_present": { "type": "string" },
+        "who_works_where": { "type": "string" },
+        "stakes": { "type": "string" }
+      }
+    }
   }
 }

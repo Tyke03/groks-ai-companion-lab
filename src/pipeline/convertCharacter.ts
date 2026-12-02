@@ -1,5 +1,5 @@
 import { INJECTION_GUARD } from "../context/assembler";
-import type { Card, CardMeta, FieldName } from "../domain/card";
+import type { Card, CardMeta, FieldName, PlanRecord } from "../domain/card";
 import { fieldText, isEmptyValue } from "../domain/card";
 import { createEmptyCard, writeField } from "../domain/create";
 import { buildRequest, complete } from "../llm/client";
@@ -64,20 +64,28 @@ export async function convertCharacter(
     `<<SOURCE field="blob">>\n${raw}\n<<END_SOURCE>>`,
     `<<SOURCE field="extract">>\n${JSON.stringify(parsed.fields)}\n<<END_SOURCE>>`,
   ].join("\n\n");
-  try {
+  const loadPlan = async (attempt: number): Promise<PlanRecord | null> => {
     const planReq = buildRequest({
       route: routeFor("plan"),
       stage: "plan",
       user: planUser,
       cardId: "import",
-      attempt: 1,
+      attempt,
       systemCacheHit,
     });
     const planned = await complete(llm, planReq);
-    card.meta.plan = asPlan(parseModelJson(planned.content)) ?? undefined;
-  } catch {
-    card.meta.plan = undefined;
+    systemCacheHit = true;
+    return asPlan(parseModelJson(planned.content));
+  };
+  let plan: PlanRecord | null = null;
+  for (let attempt = 1; attempt <= 2 && !plan; attempt += 1) {
+    try {
+      plan = await loadPlan(attempt);
+    } catch {
+      plan = null;
+    }
   }
+  card.meta.plan = plan ?? undefined;
 
   redistribute(card, parsed.fields);
   if (isEmptyValue(card.fields.name.value)) {

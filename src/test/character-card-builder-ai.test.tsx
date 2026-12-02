@@ -20,6 +20,12 @@ const VALID_PLAN = JSON.stringify({
     who_works_where: "the night archive",
     stakes: "the key can still be lost",
   },
+  factOwners: { relationship_status: "description", who_cheated: "personality" },
+  cast: [
+    { id: "lead", name: "Vespera", role: "protagonist", relationship: "self", present: false, facts: [] },
+    { id: "partner", name: "Ivo", role: "partner", relationship: "visitor", present: false, facts: [] },
+  ],
+  setting: { anchor: "", place: "", time: "", props: ["key"], forbidden_nouns: [] },
 });
 
 vi.mock("@/integrations/supabase/client", () => ({
@@ -90,9 +96,9 @@ describe("CharacterCardBuilder canonical AI + R7 export sanitization", () => {
         description: "A brass chain holds the archive key against a dark coat.",
         personality: "She is dry, patient, and unwilling to soothe anyone.",
         scenario: "The archive is locked at dusk and she is already inside.",
-        first_mes: "The lamp is low.\n\nShe sets a brass key on the blotter.\n\n\"You are late. What did you bring?\"",
-        system_prompt: "Play her as dry and exact. Answer in her voice. Leave room for the other person to act.",
-        post_history_instructions: "Stay in her voice.\nKeep the archive key in play.\nEnd on her action.\nDo not add a second plot.",
+        first_mes: "The lamp is low.\n\nShe sets a brass key on the blotter.\n\n\"The hour is late.\"",
+        system_prompt: "The voice stays dry and exact. The answers stay in her voice. The other person is left room to act.",
+        post_history_instructions: "The voice stays hers.\nThe archive key stays in play.\nThe turn ends on her action.",
         creator_notes: "Intended user: players who like slow noir.\nShe starts a chat already mid-argument.",
       };
       let result = prose[field] ?? `Draft ${field}.`;
@@ -101,14 +107,14 @@ describe("CharacterCardBuilder canonical AI + R7 export sanitization", () => {
       if (field === "alternate_greetings" || field === "group_only_greetings") {
         result = JSON.stringify({
           items: [
-            "Fog rolls across the empty quay before dawn.",
-            "A market bell rings over crates of oranges.",
-            "Snow piles against a locked greenhouse door.",
+            "The fog rolls across the empty quay before dawn.\n\n\"The bell can wait.\"",
+            "A market bell rings over crates of oranges.\n\n\"The stall is still shut.\"",
+            "The snow piles against a locked greenhouse door.\n\n\"The glass is cold.\"",
           ],
         });
       }
       if (field === "mes_example") {
-        result = "<START>\n{{user}}: \"Hello?\"\n{{char}}: *glances up* State your business.\n<START>\n{{user}}: \"I brought the ledger.\"\n{{char}}: *sets the watch down* Then start with the date.";
+        result = "<START>\n{{user}}: The hour is here.\n{{char}}: The ledger can wait.\n<START>\n{{user}}: The ledger is here.\n{{char}}: The date comes first.";
       }
       if (field === "tags") result = JSON.stringify({ tags: ["noir", "archivist"], character_version: "1.0.0" });
       if (field === "repair") {

@@ -17,6 +17,8 @@ export const MODE_BUDGETS = {
     creator_notes: { chars: 900, words: [120, 150] },
     nickname: { chars: 60, words: [1, 2] },
     tags: { chars: 250, words: [12, 12] },
+    alternate_greetings: { chars: 900, words: [120, 150] },
+    group_only_greetings: { chars: 900, words: [120, 150] },
   },
   staged: {
     // token ceilings only; exempt from char caps

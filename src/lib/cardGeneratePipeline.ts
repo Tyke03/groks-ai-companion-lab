@@ -418,6 +418,7 @@ export async function runStagedGeneration(opts: RunOptions): Promise<RunResult> 
       llm: createSupabaseLlm(),
       cardId: "builder",
       brief: briefToText(opts.brief),
+      seed: opts.brief.mustInclude?.trim() || undefined,
       planMode: "always",
       control: opts.control,
       onFieldStart: (field) => opts.onFieldStart?.(field as keyof CardData, field),

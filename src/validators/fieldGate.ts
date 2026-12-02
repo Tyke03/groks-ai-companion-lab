@@ -7,7 +7,10 @@ import { FIELD_REGISTRY } from "../domain/fields";
 import { validateAgency } from "./agency";
 import { validateArrayShape } from "./arrayShape";
 import { validateBudget } from "./budget";
+import { validateCast } from "./cast";
 import { validateJargon } from "./jargon";
+import { validateSetting } from "./setting";
+import { validateTellDedupe } from "./tellDedupe";
 import { validateMacro } from "./macro";
 import { validateMarkdown } from "./markdown";
 import { validateNgram } from "./ngram";
@@ -33,6 +36,17 @@ function budgetFindings(card: Card, field: FieldName, tokens: number, text: stri
   if (mode === "one-shot") {
     const row = oneShotBudget(field);
     if (!row) return [];
+    const value = card.fields[field].value;
+    if (FIELD_REGISTRY[field].format === "array" && Array.isArray(value)) {
+      const over = value.find((item) => item.length > row.chars);
+      if (!over) return [];
+      return [{
+        validator: "budget",
+        field,
+        blocking: true,
+        message: `${over.length} characters over cap ${row.chars}`,
+      }];
+    }
     if (text.length > row.chars) {
       return [{
         validator: "budget",
@@ -72,6 +86,9 @@ export function validateWrittenField(card: Card, field: FieldName, tokens: numbe
   findings.push(...validateAgency(field, text).findings);
   findings.push(...validateMacro(card, field, text).findings);
   findings.push(...validatePov(field, text).findings);
+  findings.push(...validateCast(card, field, text).findings);
+  findings.push(...validateSetting(card, field, text).findings);
+  findings.push(...validateTellDedupe(card, field).findings);
   findings.push(...validateRefs(card, field, text).findings);
   findings.push(...validateOverlap(card, field).findings);
   findings.push(...validateNgram(card, field).findings);

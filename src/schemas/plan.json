@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["ownership", "tells", "beats", "voice_rules", "contradictions", "directives", "facts"],
+  "required": ["ownership", "tells", "beats", "voice_rules", "contradictions", "directives", "facts", "factOwners", "cast", "setting"],
   "properties": {
     "ownership": {
       "type": "object",
@@ -68,6 +68,47 @@
         "who_is_present": { "type": "string" },
         "who_works_where": { "type": "string" },
         "stakes": { "type": "string" }
+      }
+    },
+    "factOwners": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relationship_status", "who_cheated"],
+      "properties": {
+        "relationship_status": { "enum": ["name", "nickname", "tags", "description", "personality", "first_mes", "scenario", "alternate_greetings", "group_only_greetings", "mes_example", "system_prompt", "post_history_instructions", "creator_notes", "creator", "character_version"] },
+        "who_cheated": { "enum": ["name", "nickname", "tags", "description", "personality", "first_mes", "scenario", "alternate_greetings", "group_only_greetings", "mes_example", "system_prompt", "post_history_instructions", "creator_notes", "creator", "character_version"] },
+        "who_is_present": { "enum": ["name", "nickname", "tags", "description", "personality", "first_mes", "scenario", "alternate_greetings", "group_only_greetings", "mes_example", "system_prompt", "post_history_instructions", "creator_notes", "creator", "character_version"] },
+        "who_works_where": { "enum": ["name", "nickname", "tags", "description", "personality", "first_mes", "scenario", "alternate_greetings", "group_only_greetings", "mes_example", "system_prompt", "post_history_instructions", "creator_notes", "creator", "character_version"] },
+        "stakes": { "enum": ["name", "nickname", "tags", "description", "personality", "first_mes", "scenario", "alternate_greetings", "group_only_greetings", "mes_example", "system_prompt", "post_history_instructions", "creator_notes", "creator", "character_version"] }
+      }
+    },
+    "cast": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "role", "relationship", "present", "facts"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "role": { "enum": ["protagonist", "partner", "rival", "friend", "referenced"] },
+          "relationship": { "type": "string" },
+          "present": { "type": "boolean" },
+          "facts": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["anchor", "place", "time", "props", "forbidden_nouns"],
+      "properties": {
+        "anchor": { "type": "string" },
+        "place": { "type": "string" },
+        "time": { "type": "string" },
+        "props": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "forbidden_nouns": { "type": "array", "items": { "type": "string" } }
       }
     }
   }

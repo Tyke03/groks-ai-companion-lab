@@ -1,15 +1,15 @@
-let activeRunId: string | null = null;
+const activeRunIds = new Set<string>();
 
 export function beginRun(runId: string): void {
-  activeRunId = runId;
+  activeRunIds.add(runId);
 }
 
 export function endRun(runId: string): void {
-  if (activeRunId === runId) activeRunId = null;
+  activeRunIds.delete(runId);
 }
 
 export function isCurrentRun(runId: string): boolean {
-  return activeRunId === runId;
+  return activeRunIds.has(runId);
 }
 
 export class StaleRunError extends Error {

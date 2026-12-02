@@ -3,7 +3,18 @@ import type { GateResult } from "./types";
 import { gate } from "./types";
 
 const YOU = /\byou\b|\byour\b/i;
-const PROSE = new Set<FieldName>(["description", "personality", "scenario"]);
+const CHECKED = new Set<FieldName>([
+  "description",
+  "personality",
+  "scenario",
+  "first_mes",
+  "alternate_greetings",
+  "group_only_greetings",
+  "mes_example",
+  "system_prompt",
+  "post_history_instructions",
+  "creator_notes",
+]);
 
 function outsideQuotes(text: string): string {
   let out = "";
@@ -27,17 +38,16 @@ function outsideQuotes(text: string): string {
   return out;
 }
 
-/** Blocking second person in dossier fields, and outside quotes in the opener. */
+/** Blocking second person outside quoted speech. */
 export function validatePov(field: FieldName, text: string): GateResult {
-  const target = field === "first_mes" ? outsideQuotes(text) : text;
-  if (field !== "first_mes" && !PROSE.has(field)) return gate([]);
-  if (!YOU.test(target)) return gate([]);
+  if (!CHECKED.has(field)) return gate([]);
+  if (!YOU.test(outsideQuotes(text))) return gate([]);
   return gate([
     {
       validator: "pov",
       field,
       blocking: true,
-      message: field === "first_mes" ? "you/your outside quoted speech" : "you/your in third-person prose",
+      message: "you/your outside quoted speech",
     },
   ]);
 }

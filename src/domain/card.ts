@@ -73,6 +73,25 @@ export interface PlanFacts {
   stakes: string;
 }
 
+export type CastRole = "protagonist" | "partner" | "rival" | "friend" | "referenced";
+
+export interface CastMember {
+  id: string;
+  name: string;
+  role: CastRole;
+  relationship: string;
+  present: boolean;
+  facts: string[];
+}
+
+export interface PlanSetting {
+  anchor: string;
+  place: string;
+  time: string;
+  props: string[];
+  forbidden_nouns: string[];
+}
+
 export interface PlanRecord {
   ownership: Partial<Record<FieldName, string>>;
   tells: string[];
@@ -81,6 +100,9 @@ export interface PlanRecord {
   contradictions: { a: string; b: string; kind?: string; quoteA: string; quoteB: string; fix?: string }[];
   directives: string[];
   facts: PlanFacts;
+  factOwners: Partial<Record<keyof PlanFacts, FieldName>>;
+  cast: CastMember[];
+  setting: PlanSetting;
 }
 
 export const EMPTY_FACTS: PlanFacts = {
@@ -89,6 +111,14 @@ export const EMPTY_FACTS: PlanFacts = {
   who_is_present: "",
   who_works_where: "",
   stakes: "",
+};
+
+export const EMPTY_SETTING: PlanSetting = {
+  anchor: "",
+  place: "",
+  time: "",
+  props: [],
+  forbidden_nouns: [],
 };
 
 /** Budget mode. Separate from the builder's whole-card policy mode. */

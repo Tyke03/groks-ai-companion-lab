@@ -4,7 +4,7 @@ import { PIPELINE_CONFIG } from "../config/pipeline";
 import { buildContext } from "../context/assembler";
 import { countTokens, truncateToBudget, truncateToChars } from "../context/budgets";
 import { parseItems, renderFieldBody } from "../context/format";
-import { isEmptyValue, type Card, type FieldName, type FieldPolicy, type PlanFacts, type PlanRecord } from "../domain/card";
+import { isEmptyValue, type Card, type CastMember, type FieldName, type FieldPolicy, type PlanFacts, type PlanRecord, type PlanSetting } from "../domain/card";
 import { FIELD_REGISTRY } from "../domain/fields";
 import { writeField } from "../domain/create";
 import { buildRequest, complete } from "../llm/client";
@@ -38,6 +38,11 @@ export interface WriteEnv {
   voice_rules: string[];
   contradictions: PlanRecord["contradictions"];
   facts: PlanFacts;
+  factOwners: PlanRecord["factOwners"];
+  cast: CastMember[];
+  setting: PlanSetting;
+  /** Raw seed, verbatim. The plan stage prints it before the brief. */
+  seed?: string;
   /** Stamped on every request for this card. Absent on a direct field call. */
   runId?: string;
   cost: CostGuard;
@@ -48,40 +53,53 @@ export interface WriteEnv {
 }
 
 function mustCover(field: FieldName, env: WriteEnv): string {
-  const facts = Object.entries(env.ownership).filter(([name, fact]) => name === field && fact?.trim());
-  if (facts.length) return facts.map(([, fact]) => fact).join("; ");
-  return FIELD_REGISTRY[field].contract.mustCover;
+  const facts = Object.entries(env.ownership)
+    .filter(([name, fact]) => name === field && fact?.trim())
+    .map(([, fact]) => fact);
+  return [FIELD_REGISTRY[field].contract.mustCover, ...facts].join("; ");
 }
 
-const FACT_FIELDS = new Set<FieldName>([
-  "description",
-  "personality",
-  "scenario",
-  "first_mes",
-  "alternate_greetings",
-  "mes_example",
-  "creator_notes",
-]);
-
 function factsInjection(field: FieldName, env: WriteEnv): string {
-  if (!FACT_FIELDS.has(field)) return "";
-  const facts = env.facts;
-  const lines = [facts.relationship_status, facts.who_cheated, facts.who_is_present, facts.who_works_where, facts.stakes];
-  if (lines.every((line) => !line.trim())) return "";
-  return [
-    "FACTS (immutable, never contradict, never restate)",
-    `relationship_status: ${facts.relationship_status}`,
-    `who_cheated: ${facts.who_cheated}`,
-    `who_is_present: ${facts.who_is_present}`,
-    `who_works_where: ${facts.who_works_where}`,
-    `stakes: ${facts.stakes}`,
-  ].join("\n");
+  const owned = (Object.keys(env.facts) as (keyof PlanFacts)[])
+    .filter((key) => env.factOwners[key] === field && env.facts[key].trim());
+  const lines = owned.map((key) => `${key}: ${env.facts[key]}`);
+  if (!owned.length) return "";
+  return ["FACTS YOU OWN (state once, here)", ...lines].join("\n");
+}
+
+function factsReference(field: FieldName, env: WriteEnv): string {
+  if (field !== "scenario" && field !== "first_mes") return "";
+  const key = "who_is_present" as const;
+  if (env.factOwners[key] === field || !env.facts[key].trim()) return "";
+  return `FACTS ALREADY WRITTEN (do not restate)\n${key}: ${env.facts[key]}`;
+}
+
+function protagonistName(env: WriteEnv): string {
+  return env.cast.find((member) => member.role === "protagonist")?.name.trim() ?? "";
+}
+
+/** A non-protagonist cast name is never stored as the card name. */
+function resolveWrittenName(value: string, env: WriteEnv): { value: string } | { refuse: true } {
+  const written = value.trim();
+  const stolen = env.cast.some(
+    (member) => member.role !== "protagonist" && member.name.trim().toLowerCase() === written.toLowerCase(),
+  );
+  if (!stolen) return { value };
+  const lead = protagonistName(env);
+  if (!lead) return { refuse: true };
+  return { value: lead };
 }
 
 function stageInjection(field: FieldName, env: WriteEnv): string {
   const parts: string[] = [];
   const facts = factsInjection(field, env);
   if (facts) parts.push(facts);
+  const reference = factsReference(field, env);
+  if (reference) parts.push(reference);
+  if (field === "name") {
+    const lead = protagonistName(env);
+    if (lead) parts.push(`PROTAGONIST NAME FROM SEED: ${lead}`);
+  }
   if (field === "personality" && env.tells.length) {
     parts.push(`TELL INVENTORY (use all of these):\n${env.tells.join("\n")}`);
   }
@@ -248,6 +266,20 @@ export async function generateField(card: Card, field: FieldName, env: WriteEnv)
       emitFail(field, finding);
       return { status: "blocked", provider: called.provider, findings: [finding] };
     }
+    if (field === "name" && typeof value === "string") {
+      const resolved = resolveWrittenName(value, env);
+      if ("refuse" in resolved) {
+        const finding: Finding = {
+          validator: "cast",
+          field,
+          blocking: true,
+          message: "name belongs to a non-protagonist",
+        };
+        emitFail(field, finding);
+        return { status: "blocked", provider: called.provider, findings: [finding] };
+      }
+      value = resolved.value;
+    }
     const tokens = remember(card, field, value);
     const gate = validateWrittenField(card, field, tokens);
     if (!gate.pass) gate.findings.forEach((f) => emitFail(field, f));
@@ -340,9 +372,14 @@ export async function repairField(
   const check = validateSchema("repair" as SchemaName, parsed);
   if (!check.pass || parsed.changed !== true || typeof parsed.patchedText !== "string") return false;
   const def = FIELD_REGISTRY[field];
-  const value = def.format === "array"
+  let value: string | string[] = def.format === "array"
     ? parseItems(parsed.patchedText).map((item) => balanceMarkdown(item.trim())).filter(Boolean)
     : balanceMarkdown(parsed.patchedText.trim());
+  if (field === "name" && typeof value === "string") {
+    const resolved = resolveWrittenName(value, env);
+    if ("refuse" in resolved) return false;
+    value = resolved.value;
+  }
   const tokens = remember(card, field, value);
   card.fields[field].tokens = tokens;
   return true;

@@ -1,8 +1,8 @@
 import { PIPELINE_CONFIG } from "../config/pipeline";
 import { INJECTION_GUARD } from "../context/assembler";
 import { renderFieldBody } from "../context/format";
-import type { Card, FieldName, PlanFacts, PlanRecord } from "../domain/card";
-import { EMPTY_FACTS, FIELD_NAMES, isEmptyValue } from "../domain/card";
+import type { Card, CastMember, FieldName, PlanFacts, PlanRecord, PlanSetting } from "../domain/card";
+import { EMPTY_FACTS, EMPTY_SETTING, FIELD_NAMES, fieldText, isEmptyValue } from "../domain/card";
 import { LOCK_AFTER_STAGE, STAGE_ORDER } from "../domain/fields";
 import { buildRequest, complete } from "../llm/client";
 import { beginRun, endRun, StaleRunError } from "../llm/runGuard";
@@ -15,6 +15,7 @@ import { emit, fnv } from "../telemetry/events";
 import { validateQuotes, type QuotePair } from "../validators/quotes";
 import { validateSchema } from "../validators/schema";
 import type { Finding } from "../validators/types";
+import { placesDiverge } from "../validators/setting";
 import { generateField, remember, repairField, type FieldWriteResult, type WriteEnv } from "./generateField";
 import { shouldGenerate, shouldKeepDerived, walkStages } from "./dag";
 
@@ -25,7 +26,7 @@ export interface GenerateResult {
   aborted: boolean;
   costAborted: boolean;
   costUSD: number;
-  status: "ok" | "plan-failed" | "plan-invalid";
+  status: "ok" | "plan-failed" | "plan-invalid" | "setting-diverged";
 }
 
 let runSeq = 0;
@@ -42,7 +43,16 @@ function digest(card: Card): string[] {
   }).filter(Boolean);
 }
 
-type PlanRead = { ok: true; plan: PlanRecord } | { ok: false; reason: "schema" | "exclusive" };
+type PlanRead = { ok: true; plan: PlanRecord } | { ok: false; reason: "schema" | "exclusive" | "cast" };
+
+function normFact(fact: string): string {
+  return fact
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((word) => word && word !== "a" && word !== "an" && word !== "the")
+    .join(" ");
+}
 
 function readFacts(value: unknown): PlanFacts | null {
   if (!value || typeof value !== "object") return null;
@@ -66,6 +76,9 @@ export function readPlan(parsed: unknown): PlanRead {
     contradictions?: QuotePair[];
     directives?: unknown[];
     facts?: unknown;
+    factOwners?: PlanRecord["factOwners"];
+    cast?: CastMember[];
+    setting?: PlanSetting;
   };
   const ownership: Partial<Record<FieldName, string>> = {};
   for (const [key, value] of Object.entries(body.ownership ?? {})) {
@@ -74,20 +87,39 @@ export function readPlan(parsed: unknown): PlanRead {
   }
   const seen = new Set<string>();
   for (const fact of Object.values(ownership)) {
-    if (seen.has(fact)) return { ok: false, reason: "exclusive" };
-    seen.add(fact);
+    const norm = normFact(fact);
+    if (!norm) continue;
+    if (seen.has(norm)) return { ok: false, reason: "exclusive" };
+    seen.add(norm);
   }
   const tells = (body.tells ?? []).filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean);
   const inciting = typeof body.beats?.inciting === "string" ? body.beats.inciting.trim() : "";
   const opening = typeof body.beats?.opening === "string" ? body.beats.opening.trim() : "";
   const voice_rules = (body.voice_rules ?? []).filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean);
   const facts = readFacts(body.facts);
-  if (tells.length < 3 || !inciting || !opening || !facts) return { ok: false, reason: "schema" };
+  if (tells.length < 3 || !inciting || !opening || !facts || !body.factOwners || !body.cast || !body.setting) {
+    return { ok: false, reason: "schema" };
+  }
+  if (body.cast.filter((member) => member.role === "protagonist").length !== 1) return { ok: false, reason: "cast" };
   const contradictions = (body.contradictions ?? []).filter(
     (item) => item && typeof item.quoteA === "string" && typeof item.quoteB === "string" && typeof item.a === "string",
   );
   const directives = (body.directives ?? []).filter((d): d is string => typeof d === "string" && d.trim().length > 0);
-  return { ok: true, plan: { ownership, tells, beats: { inciting, opening }, voice_rules, contradictions, directives, facts } };
+  return {
+    ok: true,
+    plan: {
+      ownership,
+      tells,
+      beats: { inciting, opening },
+      voice_rules,
+      contradictions,
+      directives,
+      facts,
+      factOwners: body.factOwners,
+      cast: body.cast,
+      setting: body.setting,
+    },
+  };
 }
 
 export function asPlan(parsed: unknown): PlanRecord | null {
@@ -95,7 +127,7 @@ export function asPlan(parsed: unknown): PlanRecord | null {
   return read.ok ? read.plan : null;
 }
 
-type PlanFetch = PlanRecord | { reason: "schema" | "exclusive" } | "aborted" | "cost";
+type PlanFetch = PlanRecord | { reason: "schema" | "exclusive" | "cast" } | "aborted" | "cost";
 
 function isPlan(value: PlanFetch): value is PlanRecord {
   return typeof value === "object" && value !== null && !("reason" in value);
@@ -104,7 +136,13 @@ function isPlan(value: PlanFetch): value is PlanRecord {
 async function requestPlan(card: Card, env: WriteEnv, attempt: number): Promise<PlanFetch> {
   if (env.control?.aborted) return "aborted";
   if (env.cost.exhausted) return "cost";
-  const user = [INJECTION_GUARD, STAGE_PROMPTS.plan, env.brief ? `<<BRIEF>>\n${env.brief}\n<<END_BRIEF>>` : "", ...digest(card)]
+  const user = [
+    INJECTION_GUARD,
+    STAGE_PROMPTS.plan,
+    env.seed?.trim() ? `<<SEED>>\n${env.seed.trim()}\n<<END_SEED>>` : "",
+    env.brief ? `<<BRIEF>>\n${env.brief}\n<<END_BRIEF>>` : "",
+    ...digest(card),
+  ]
     .filter(Boolean)
     .join("\n\n");
   try {
@@ -138,7 +176,8 @@ async function runPlan(card: Card, env: WriteEnv): Promise<PlanRecord | "plan-fa
   const second = await requestPlan(card, env, 2);
   if (second === "aborted" || second === "cost") return second;
   if (isPlan(second)) return second;
-  if (first.reason === "exclusive" || second.reason === "exclusive") return "plan-invalid";
+  const reasons = new Set([first.reason, second.reason]);
+  if (reasons.has("exclusive") || reasons.has("cast")) return "plan-invalid";
   return "plan-failed";
 }
 
@@ -212,6 +251,7 @@ export async function generateCard(
     llm: LlmClient;
     cardId?: string;
     brief?: string;
+    seed?: string;
     creatorHandle?: string;
     planMode?: "always" | "off";
     control?: { aborted: boolean };
@@ -233,6 +273,14 @@ export async function generateCard(
     voice_rules: [...(card.meta.plan?.voice_rules ?? [])],
     contradictions: [...(card.meta.plan?.contradictions ?? [])],
     facts: { ...(card.meta.plan?.facts ?? EMPTY_FACTS) },
+    factOwners: { ...(card.meta.plan?.factOwners ?? {}) },
+    cast: [...(card.meta.plan?.cast ?? [])],
+    setting: {
+      ...(card.meta.plan?.setting ?? EMPTY_SETTING),
+      props: [...(card.meta.plan?.setting?.props ?? EMPTY_SETTING.props)],
+      forbidden_nouns: [...(card.meta.plan?.setting?.forbidden_nouns ?? EMPTY_SETTING.forbidden_nouns)],
+    },
+    seed: opts.seed,
     runId,
     cost: new CostGuard(),
     escalations: escalationBudget(),
@@ -274,6 +322,9 @@ export async function generateCard(
     env.voice_rules = plan.voice_rules;
     env.contradictions = plan.contradictions;
     env.facts = plan.facts;
+    env.factOwners = plan.factOwners;
+    env.cast = plan.cast;
+    env.setting = plan.setting;
     card.meta.plan = plan;
     if (env.cost.exhausted) costAborted = true;
   }
@@ -308,6 +359,10 @@ export async function generateCard(
     }
     outcomes.push({ field, status: result.status, provider: result.provider });
     opts.onFieldDone?.(field, result.status, result.provider);
+    if (field === "scenario" && placesDiverge(fieldText(card.fields.description.value), fieldText(card.fields.scenario.value), env.setting.place)) {
+      aborted = true;
+      return finish("setting-diverged");
+    }
     if (result.status === "cost" || env.cost.exhausted) costAborted = true;
     if (env.control?.aborted) aborted = true;
   }
